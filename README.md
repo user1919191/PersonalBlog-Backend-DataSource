@@ -1,5 +1,7 @@
 # Arena Leaderboard Sync Worker
 
+> 分支说明：`main` 是开发分支，用于日常开发和更新；`release` 是发布分支。部署或使用发布版本请切换到 `release` 分支。
+
 从 Hugging Face 拉取 LMArena 榜单快照，并推送到自建后端的轻量同步服务。使用 Node.js ES Modules 编写，支持 Docker 常驻运行、命令行单次同步和 GitHub Actions 手动同步。
 
 ## 项目背景

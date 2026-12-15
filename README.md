@@ -107,6 +107,112 @@ node --env-file=.env scripts/arena-sync.mjs
 
 常驻 Worker 每轮都会尝试领取后端同步指令。接收端暂未实现指令接口时会打印警告，但仍继续检查定时同步；只需一次采集时可使用单次同步脚本。
 
+## 公网推送接口与本地、远端配置
+
+Worker 主动向接收后端推送数据，公网接口示例为 `POST https://sync.example.com/api/internal/arena/sync`。`sync.example.com` 需要替换为自己后端的域名；此接口需要 Token 鉴权，并非匿名开放写入。本仓库实现的是调用方，接收端需按下述协议实现。
+
+### 推送协议
+
+请求携带 `Content-Type: application/json`、`X-Sync-Token`，以及原始请求体的 SHA-256 摘要 `X-Payload-SHA256`。每个榜单单独推送一次：
+
+```json
+{
+  "schemaVersion": 1,
+  "boardKey": "text",
+  "sourceConfig": "text",
+  "fetchedAt": "2026-01-01T00:00:00.000Z",
+  "datasetId": "lmarena-ai/leaderboard-dataset",
+  "pageCount": 1,
+  "rows": [{ "model_name": "Example Model", "category": "overall" }]
+}
+```
+
+`rows` 示例仅用于说明结构，实际为上游原始行。接收成功时应返回 HTTP 2xx 及如下 JSON；其中 `code` 必须为数字 `200`，`data` 必须非空：
+
+```json
+{ "code": 200, "data": { "accepted": 1, "duplicated": false } }
+```
+
+常驻 Worker 还会调用以下接口，地址由推送 URL 自动推导，使用相同 Token：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/api/internal/arena/sync` | 接收榜单快照 |
+| POST | `/api/internal/arena/sync-commands/claim` | 领取后端创建的同步任务，无任务时返回 `{ "code": 200, "data": null }` |
+| POST | `/api/internal/arena/sync-commands/{id}/complete` | 回报任务结果，额外携带 `X-Worker-Id` |
+
+完整的任务请求体、响应和幂等要求见 [PRODUCTION.md](PRODUCTION.md)。
+
+### 本地联调：Worker 与后端都在本机
+
+先启动自己实现的接收后端，示例监听端口为 `8080`。Worker 的 `.env` 按运行方式选择地址：
+
+| Worker 运行方式 | `BLOG_ARENA_SYNC_URL` |
+| --- | --- |
+| 本机 Node.js，后端也在本机 | `http://127.0.0.1:8080/api/internal/arena/sync` |
+| Docker Compose，后端在宿主机 | `http://host.docker.internal:8080/api/internal/arena/sync` |
+
+```dotenv
+# 以下为本机 Node.js 示例；Docker 运行时按上表替换 URL
+BLOG_ARENA_SYNC_URL=http://127.0.0.1:8080/api/internal/arena/sync
+BLOG_ARENA_SYNC_TOKEN=replace-with-your-own-random-token-at-least-32-characters
+SYNC_STATE_DIR=./data
+```
+
+后端必须配置同一个 Token，并允许受控的本地 HTTP 联调。Docker 访问宿主机时，后端需要监听容器可达的网卡地址，且防火墙允许相应连接；仅监听宿主机 `127.0.0.1` 通常无法被容器访问。不要把开发监听端口直接暴露到公网。
+
+配置完成后执行 `node --env-file=.env scripts/arena-sync.mjs`，或用 `docker compose up -d --build` 启动常驻服务。
+
+### 生产部署：本地 Worker 推送到远端后端
+
+本地 Worker 的 `.env` 示例：
+
+```dotenv
+BLOG_ARENA_SYNC_URL=https://sync.example.com/api/internal/arena/sync
+BLOG_ARENA_SYNC_TOKEN=replace-with-your-own-random-token-at-least-32-characters
+SYNC_INTERVAL_HOURS=12
+# HF 需要宿主机代理时启用；本机 Node.js 使用实际本机代理地址
+# HF_PROXY_URL=http://host.docker.internal:7890
+```
+
+远端服务器需要部署接收后端，配置相同的共享 Token、HTTPS、上述 POST 路由和数据库。后端配置变量名由自己的实现决定；可以约定读取服务器环境变量 `BLOG_ARENA_SYNC_TOKEN`，但仅设置变量不会自动创建接口。Token 留在服务器环境或秘密管理服务中，不写进仓库。
+
+若后端监听服务器 `127.0.0.1:8080`，可以使用 Nginx 在已有 HTTPS `server` 块中添加以下配置，覆盖快照及指令接口：
+
+```nginx
+# 放在已配置 server_name、可信证书的 HTTPS server 块内
+location ^~ /api/internal/arena/ {
+    client_max_body_size 2m;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Sync-Token $http_x_sync_token;
+    proxy_set_header X-Payload-SHA256 $http_x_payload_sha256;
+    proxy_set_header X-Worker-Id $http_x_worker_id;
+    proxy_connect_timeout 10s;
+    proxy_send_timeout 180s;
+    proxy_read_timeout 180s;
+}
+```
+
+此示例保留原始请求路径，请求体上限按实际榜单大小调整。后端校验 Token、榜单字段和请求摘要，并处理重复推送；CDN / WAF 需允许这些路径的 POST 请求。HTTPS 在 CDN 终止时，应按受信代理拓扑配置协议转发头，不能直接照搬单层代理配置。
+
+Worker 也可以部署在远端服务器：将同样的源码和该服务器自己的 `.env` 放入部署目录，运行 `docker compose up -d --build`。若接收端位于另一台机器，继续使用公网 HTTPS URL；若在同一宿主机，则根据网络拓扑选择容器可达的地址。无论 Worker 部署在哪里，都无需开放 Worker 入站端口。
+
+### GitHub Actions 远端运行配置
+
+在 GitHub 仓库进入 **Settings → Secrets and variables → Actions → New repository secret**，添加：
+
+| Secret | 值 |
+| --- | --- |
+| `BLOG_ARENA_SYNC_URL` | 自己的公网 HTTPS 接口，如 `https://sync.example.com/api/internal/arena/sync` |
+| `BLOG_ARENA_SYNC_TOKEN` | 与远端接收后端一致的共享 Token |
+
+然后进入 **Actions → Arena leaderboard sync → Run workflow**。GitHub 托管 Runner 无法通过 `localhost` 或 `host.docker.internal` 访问你的本机后端，因此这里必须配置 Runner 可访问的接收地址。此工作流只运行单次推送，不轮询手动指令，也不读取本机 `.env` 或代理配置。
+
+验收时同时确认 Worker 日志显示 11 个榜单完成、接收端已持久化数据。修改 Worker `.env` 后，Docker 使用 `docker compose up -d --force-recreate` 重新加载；本机 Node.js 需重启进程。修改接收端 Token 时需同步更新 Worker 和 Actions Secrets。
+
 ## 配置
 
 以下为代码默认值；`.env.example` 对轮询、超时、重试次数等给出了更保守的部署值，以实际环境变量为准。

@@ -1,0 +1,23 @@
+{
+  "name": "personal-blog-backend-data-source",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Fetch LMArena leaderboard snapshots from Hugging Face and push them to PersonalBlog.",
+  "type": "module",
+  "scripts": {
+    "check": "node --check src/config.mjs && node --check src/commands.mjs && node --check src/transport.mjs && node --check src/sync.mjs && node --check src/state.mjs && node --check src/worker.mjs && node --check scripts/arena-sync.mjs && node --check scripts/force-sync.mjs && node --check scripts/healthcheck.mjs && node --check scripts/inspect-state.mjs && node --check scripts/export-open-source.mjs",
+    "test": "node --test test/commands.test.mjs test/export.test.mjs test/state.test.mjs test/sync.test.mjs",
+    "sync": "node scripts/arena-sync.mjs",
+    "worker": "node src/worker.mjs",
+    "force": "node scripts/force-sync.mjs",
+    "state": "node scripts/inspect-state.mjs",
+    "export:public": "node scripts/export-open-source.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "undici": "6.29.1"
+  }
+}

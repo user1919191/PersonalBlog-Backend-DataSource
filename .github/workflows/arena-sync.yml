@@ -1,0 +1,38 @@
+name: Arena leaderboard sync
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: arena-leaderboard-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Fetch HF and push to blog
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Validate sync script
+        run: npm run check
+
+      - name: Fetch official HF rankings and push snapshots
+        run: npm run sync
+        env:
+          BLOG_ARENA_SYNC_URL: ${{ secrets.BLOG_ARENA_SYNC_URL }}
+          BLOG_ARENA_SYNC_TOKEN: ${{ secrets.BLOG_ARENA_SYNC_TOKEN }}

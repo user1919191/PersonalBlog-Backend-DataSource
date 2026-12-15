@@ -1,0 +1,35 @@
+name: personalblog-data-source
+
+services:
+  arena-sync:
+    build:
+      context: .
+    image: personalblog-arena-sync:local
+    container_name: personalblog-arena-sync
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      SYNC_STATE_DIR: /app/data
+    volumes:
+      - arena-sync-data:/app/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
+volumes:
+  arena-sync-data:
+    name: personalblog-arena-sync-data
